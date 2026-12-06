@@ -1,4 +1,4 @@
-name: 🧪 Test snap can be built
+name: 🧪 Build and test snap
 
 on:
   push:
@@ -7,23 +7,27 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Test release version handling
+        run: python3 -m unittest discover -s tests -v
+
       - name: Build snap
         uses: snapcore/action-build@v1
         id: snapcraft
-
-      - name: Show log on build failure
-        if: ${{ failure() }}
-        run: |
-          cat /home/runner/.local/state/snapcraft/log/snapcraft*.log
-          exit 1
 
       - name: Review snap
         uses: diddlesnaps/snapcraft-review-action@v1
@@ -31,8 +35,30 @@ jobs:
           snap: ${{ steps.snapcraft.outputs.snap }}
           isClassic: 'false'
 
-      - name: Upload artifacts
+      - name: Install snap with strict confinement
+        env:
+          SNAP_FILE: ${{ steps.snapcraft.outputs.snap }}
+        run: |
+          sudo snap install --dangerous "$SNAP_FILE"
+          snap connections dog
+
+      - name: Test installed snap
+        run: python3 tools/smoke-test.py --output smoke-results.json
+
+      - name: Show Snapcraft logs on failure
+        if: failure()
+        run: |
+          for logfile in "$HOME"/.local/state/snapcraft/log/*.log; do
+            if [ -f "$logfile" ]; then
+              cat "$logfile"
+            fi
+          done
+
+      - name: Upload snap and test results
+        if: always() && steps.snapcraft.outputs.snap != ''
         uses: actions/upload-artifact@v4
         with:
-          name: snap
-          path: ${{ steps.snapcraft.outputs.snap }}
+          name: dog-snap-amd64
+          path: |
+            ${{ steps.snapcraft.outputs.snap }}
+            smoke-results.json

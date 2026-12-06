@@ -6,61 +6,57 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
 
 jobs:
   sync-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Get latest version from upstream
-        id: latest
+      - name: Fetch and validate latest stable release
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LATEST_VERSION=$(curl -sL https://api.github.com/repos/ogham/dog/releases/latest | jq -r '.tag_name' | tr -d 'v')
-          echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
-          echo "Latest upstream version: $LATEST_VERSION"
+          LATEST_TAG=$(gh api repos/l1a/dog/releases/latest --jq '.tag_name')
+          python3 tools/update-version.py "$LATEST_TAG" --apply >> "$GITHUB_OUTPUT"
 
-      - name: Get current version from snapcraft.yaml
-        id: current
-        run: |
-          CURRENT_VERSION=$(grep "^version:" snap/snapcraft.yaml | head -1 | sed "s/version: *['\"]\{0,1\}\(.*\)['\"]\{0,1\}/\1/" | sed "s/['\"]//g")
-          echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "Current snap version: $CURRENT_VERSION"
-
-      - name: Compare versions
-        id: compare
-        run: |
-          if [ "${{ steps.latest.outputs.version }}" != "${{ steps.current.outputs.version }}" ]; then
-            echo "needs_update=true" >> $GITHUB_OUTPUT
-            echo "Version mismatch - update needed"
-          else
-            echo "needs_update=false" >> $GITHUB_OUTPUT
-            echo "Versions match - no update needed"
-          fi
-
-      - name: Update snapcraft.yaml
-        if: steps.compare.outputs.needs_update == 'true'
-        run: |
-          sed -i "s/^version: .*/version: '${{ steps.latest.outputs.version }}'/" snap/snapcraft.yaml
-
-      - name: Create Pull Request
-        if: steps.compare.outputs.needs_update == 'true'
+      - name: Create update pull request
+        if: steps.version.outputs.needs_update == 'true'
+        id: update-pr
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "Update to ${{ steps.latest.outputs.version }}"
-          title: "Update to ${{ steps.latest.outputs.version }}"
+          add-paths: snap/snapcraft.yaml
+          commit-message: "Update dog to ${{ steps.version.outputs.version }}"
+          title: "Update dog to ${{ steps.version.outputs.version }}"
           body: |
-            Automated version update from upstream.
+            Update the snap to the latest stable l1a/dog release.
 
-            - Previous: `${{ steps.current.outputs.version }}`
-            - New: `${{ steps.latest.outputs.version }}`
+            - Previous: `${{ steps.version.outputs.current_version }}`
+            - New: `${{ steps.version.outputs.version }}`
 
-            [Upstream release](https://github.com/ogham/dog/releases/tag/${{ steps.latest.outputs.version }})
-          branch: auto-update-${{ steps.latest.outputs.version }}
+            [Upstream release](https://github.com/l1a/dog/releases/tag/${{ steps.version.outputs.tag }})
+
+            The source URL uses the snap version, so both move together.
+            Check the build, snap review, and installed-snap smoke tests before merging.
+          branch: auto-update-dog
           delete-branch: true
+
+      # Explicit dispatch runs CI for bot-created commits without a PAT.
+      - name: Test the update branch
+        if: steps.update-pr.outputs.pull-request-operation == 'created' || steps.update-pr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run test-snap-can-build.yml --repo "$GITHUB_REPOSITORY" --ref auto-update-dog
