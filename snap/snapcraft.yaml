@@ -1,7 +1,7 @@
 name: dog
 title: dog
 base: core24
-version: '0.9.9'
+version: '0.10.2'
 summary: A command-line DNS client
 license: GPL-3.0-or-later
 contact: https://github.com/popey/dog-snap/issues
